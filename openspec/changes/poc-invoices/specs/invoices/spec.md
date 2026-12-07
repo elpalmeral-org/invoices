@@ -2,25 +2,31 @@
 
 ## Purpose
 
-Emitir y consultar facturas a partir de los pedidos confirmados de `meridian-orders`, con el
+Emitir y consultar facturas a partir de los pedidos confirmados o enviados de `meridian-orders`, con el
 contenido de una factura completa española (RD 1619/2012), numeración correlativa y protección de
 los datos personales del destinatario.
 
 ## ADDED Requirements
 
-### Requirement: Emisión de factura a partir de un pedido confirmado
+### Requirement: Emisión de factura a partir de un pedido facturable
 
 El sistema MUST emitir una factura para un pedido de `meridian-orders` leyendo el pedido en su API
-en el momento de la emisión, y MUST emitirla solo si el pedido está en estado `confirmed`.
+en el momento de la emisión, y MUST emitirla solo si el pedido está en estado `confirmed` o
+`shipped` (pedido facturable).
 
 #### Scenario: Pedido confirmado
 
 - **WHEN** un `issuer` envía `POST /api/invoices` con `{"order_id": "<uuid>"}` y `meridian-orders` devuelve ese pedido con `status: confirmed`, `currency: EUR` y `total_amount: 100.00`
 - **THEN** se responde `201` con la factura emitida, su `id`, su número y el `order_id` del pedido
 
-#### Scenario: Pedido no confirmado
+#### Scenario: Pedido enviado
 
-- **WHEN** el pedido existe en `meridian-orders` con estado `pending`, `shipped` o `cancelled`
+- **WHEN** un `issuer` envía `POST /api/invoices` para un pedido que `meridian-orders` devuelve con `status: shipped` y `currency: EUR`
+- **THEN** se responde `201` con la factura emitida
+
+#### Scenario: Pedido no facturable
+
+- **WHEN** el pedido existe en `meridian-orders` con estado `pending` o `cancelled`
 - **THEN** se responde `409` con un mensaje que indica el estado del pedido y no se emite factura ni se consume número
 
 #### Scenario: Pedido inexistente
@@ -33,41 +39,73 @@ en el momento de la emisión, y MUST emitirla solo si el pedido está en estado 
 - **WHEN** el cuerpo no trae un `order_id` UUID válido o trae campos adicionales
 - **THEN** se responde `422` y no se llama a `meridian-orders`
 
-### Requirement: Emisión en lote de los pedidos confirmados
+### Requirement: Emisión en lote de los pedidos facturables
 
 El sistema MUST permitir facturar en una sola petición todos los pedidos que `meridian-orders`
-lista como `confirmed` y aún no tienen factura, recorriendo todas las páginas del listado, e
-informar de los emitidos y de los omitidos con su motivo, sin datos C3.
+lista como `confirmed` o `shipped` y aún no tienen factura, recorriendo todas las páginas de ambos
+listados, e informar de los emitidos y de los omitidos con su motivo, sin datos C3.
 
-#### Scenario: Lote con pedidos pendientes de facturar
+#### Scenario: Lote con pedidos confirmados y enviados
 
-- **WHEN** un `issuer` envía `POST /api/invoices/issue-confirmed` y hay tres pedidos `confirmed`, uno de ellos ya facturado
+- **WHEN** un `issuer` envía `POST /api/invoices/issue-invoiceable` y hay dos pedidos `confirmed` (uno ya facturado) y un pedido `shipped` sin factura
 - **THEN** se responde `200` con dos facturas en `issued` (id, número, `order_id`) y un pedido en `skipped` con motivo `already_invoiced`
+
+#### Scenario: Pedidos no facturables fuera del lote
+
+- **WHEN** `meridian-orders` tiene además pedidos `pending` y `cancelled`
+- **THEN** el lote no los factura ni los incluye en `issued`
+
+#### Scenario: Pedido que cambia de estado durante el lote
+
+- **WHEN** un pedido pasa de `confirmed` a `shipped` mientras se recorre el lote y aparece en ambos listados
+- **THEN** se emite una sola factura para ese pedido y la segunda aparición queda en `skipped` con motivo `already_invoiced`
 
 #### Scenario: Pedido en moneda no soportada dentro del lote
 
-- **WHEN** uno de los pedidos confirmados tiene `currency: USD`
+- **WHEN** uno de los pedidos facturables tiene `currency: USD`
 - **THEN** ese pedido aparece en `skipped` con motivo `unsupported_currency` y el resto se factura
 
-#### Scenario: Sin pedidos confirmados
+#### Scenario: Sin pedidos facturables
 
-- **WHEN** `meridian-orders` no devuelve ningún pedido `confirmed`
+- **WHEN** `meridian-orders` no devuelve ningún pedido `confirmed` ni `shipped`
 - **THEN** se responde `200` con `issued` y `skipped` vacíos
 
 ### Requirement: Una sola factura por pedido
 
-El sistema MUST NOT emitir más de una factura para el mismo pedido, tampoco ante peticiones
-concurrentes.
+El sistema MUST NOT emitir más de una factura para el mismo pedido, sea cual sea su estado
+(`confirmed` o `shipped`) en cada intento y también ante peticiones concurrentes.
 
 #### Scenario: Pedido ya facturado
 
 - **WHEN** se pide `POST /api/invoices` para un pedido que ya tiene factura
 - **THEN** se responde `409` con el `id` de la factura existente y no se consume número
 
+#### Scenario: Pedido facturado como confirmado y enviado después
+
+- **WHEN** un pedido se facturó estando `confirmed`, después pasa a `shipped` y se vuelve a pedir su factura
+- **THEN** se responde `409` con el `id` de la factura existente
+
 #### Scenario: Emisiones concurrentes del mismo pedido
 
 - **WHEN** dos peticiones de emisión para el mismo pedido llegan a la vez
 - **THEN** exactamente una emite factura y la otra recibe `409` (o `skipped` con `already_invoiced` en lote)
+
+### Requirement: Fecha de operación
+
+La fecha de operación MUST ser la fecha en `Europe/Madrid` del `updated_at` del pedido, que es el
+instante de su última transición de estado; la factura MUST indicar en `operation_date_basis` si
+corresponde a la confirmación (`confirmation`, pedido `confirmed`) o al envío (`shipment`, pedido
+`shipped`).
+
+#### Scenario: Pedido confirmado
+
+- **WHEN** se factura un pedido `confirmed` con `updated_at: 2026-12-01T23:30:00Z`
+- **THEN** la factura tiene fecha de operación `2026-12-02` y `operation_date_basis: confirmation`
+
+#### Scenario: Pedido enviado
+
+- **WHEN** se factura un pedido `shipped` con `updated_at: 2026-12-05T10:00:00Z` (instante del envío)
+- **THEN** la factura tiene fecha de operación `2026-12-05` y `operation_date_basis: shipment`
 
 ### Requirement: Numeración correlativa por serie
 
@@ -107,13 +145,13 @@ El sistema MUST rechazar la emisión de pedidos cuya moneda no sea `EUR`.
 
 #### Scenario: Pedido en otra moneda
 
-- **WHEN** se pide `POST /api/invoices` para un pedido confirmado con `currency: USD`
+- **WHEN** se pide `POST /api/invoices` para un pedido facturable con `currency: USD`
 - **THEN** se responde `422` con un mensaje que indica la moneda no soportada y no se emite factura
 
 ### Requirement: Contenido de factura completa
 
-Toda factura MUST contener: número y serie, fecha de expedición, fecha de operación (instante de
-confirmación del pedido), razón social, NIF y domicilio del emisor y del destinatario, descripción
+Toda factura MUST contener: número y serie, fecha de expedición, fecha de operación y su base
+(`operation_date_basis`), razón social, NIF y domicilio del emisor y del destinatario, descripción
 de la operación, base imponible, tipo y cuota de IVA y total.
 
 #### Scenario: Detalle de una factura
@@ -190,7 +228,7 @@ el servicio, MUST rechazar todas las peticiones.
 
 #### Scenario: Rol insuficiente
 
-- **WHEN** un token de rol `reader` envía `POST /api/invoices` o `POST /api/invoices/issue-confirmed`
+- **WHEN** un token de rol `reader` envía `POST /api/invoices` o `POST /api/invoices/issue-invoiceable`
 - **THEN** se responde `403` y no se emite factura
 
 ### Requirement: Indisponibilidad de meridian-orders
