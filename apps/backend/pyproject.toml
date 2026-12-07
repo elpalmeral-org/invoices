@@ -1,0 +1,61 @@
+[project]
+name = "invoices-backend"
+dynamic = ["version"] # se lee de src/invoices/__init__.py, que actualiza release-please
+description = "API de invoices (FastAPI)"
+readme = "README.md"
+requires-python = ">=3.14"
+dependencies = [
+  "fastapi>=0.162,<0.163",
+  "uvicorn[standard]>=0.54,<0.55",
+  "sqlalchemy>=2.1,<2.2",
+  "alembic>=1.20,<1.21",
+  "psycopg[binary]>=3.3,<3.4",
+  "pydantic-settings>=2.16,<2.17",
+  "prometheus-client>=0.26,<0.27",
+  # F6.1 (ADR 0032): instrumentación manual, no "zero-code" — necesitamos un
+  # server_request_hook para no mandar la query string (customer_email, dato C3) a las trazas.
+  "opentelemetry-exporter-otlp>=1.45,<1.46",
+  "opentelemetry-instrumentation-fastapi>=0.66b2,<0.67",
+  "opentelemetry-instrumentation-sqlalchemy>=0.66b2,<0.67",
+]
+
+[dependency-groups]
+dev = [
+  "pytest>=9.1,<9.2",
+  "pytest-cov>=7.1,<7.2",
+  "httpx>=0.28,<0.29",
+  "ruff>=0.17,<0.18",
+  "mypy>=2.4,<2.5",
+]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.version]
+path = "src/invoices/__init__.py"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/invoices"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py314"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP", "S", "SIM", "RUF", "N"]
+ignore = ["B008"] # Depends() en valores por defecto es el patrón de FastAPI
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = ["S101"]
+"migrations/**" = ["N999"]
+
+[tool.mypy]
+strict = true
+python_version = "3.14"
+mypy_path = "src"
+packages = ["invoices"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "--cov=invoices --cov-report=term-missing --cov-fail-under=90"

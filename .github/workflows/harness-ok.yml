@@ -1,0 +1,258 @@
+# Puerta de la plataforma (F4.3, ADR 0023): evalúa policy/opa/pr_gates.rego de platform-harness
+# contra este PR. Construye el "input" que documenta la cabecera de ese fichero: checks (apm-audit,
+# harness-integrity, harness-signature, openspec), harness.version (de apm.lock.yaml) y metadatos
+# del PR.
+#
+# harness-integrity (ADR 0037): `apm install --frozen` restaura los ficheros desplegados del harness,
+# así que una edición a mano en el PR ya no la ve el `apm audit` posterior. Lo que la delata es que
+# la instalación cambie el árbol de trabajo.
+#
+# Al fusionar en main (F4.8), un job aparte publica el estado del harness en Port
+# (harness_status, ADR 0020): la misma comprobación de apm audit y firma, para el estado "en
+# vivo" del servicio, no solo para la puerta del PR.
+name: harness-ok
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+  pull-requests: read
+
+concurrency:
+  group: harness-ok-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  harness-ok:
+    name: harness-ok
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: apm-cli 0.35.0 (pip, aislado con pipx)
+        run: pipx install apm-cli==0.35.0
+
+      - name: apm install --frozen (sin resolver nada nuevo)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: apm install --frozen
+
+      - name: Integridad del harness (la instalación no cambia nada versionado)
+        id: integrity
+        run: |
+          changes="$(git status --porcelain --untracked-files=all)"
+          if [ -z "$changes" ]; then
+            echo "result=success" >> "$GITHUB_OUTPUT"
+          else
+            echo "::error::apm install --frozen ha cambiado estos ficheros: el PR edita a mano ficheros que instala el harness"
+            echo "$changes"
+            echo "result=failure" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: apm audit --ci (drift del harness)
+        id: audit
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if apm audit --ci; then
+            echo "result=success" >> "$GITHUB_OUTPUT"
+          else
+            echo "result=failure" >> "$GITHUB_OUTPUT"
+          fi
+
+      - uses: sigstore/cosign-installer@756fe2d284c7292c4e9b62c8a28f1e5629c59532 # v4.1.3
+
+      - name: Firma de la release fijada en apm.lock.yaml
+        id: signature
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version="$(yq -r '.dependencies[] | select(.name == "platform-harness") | .version' apm.lock.yaml)"
+          commit="$(yq -r '.dependencies[] | select(.name == "platform-harness") | .resolved_commit' apm.lock.yaml)"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          tag="harness-v$version"
+          dir="$(mktemp -d)"
+          if ! gh release download "$tag" --repo elpalmeral-org/platform-harness --dir "$dir"; then
+            echo "result=failure" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          manifest_commit="$(jq -r '.commit' "$dir/manifest.json")"
+          if [ "$manifest_commit" != "$commit" ]; then
+            echo "::error::manifest.json de $tag dice commit $manifest_commit, apm.lock.yaml fija $commit"
+            echo "result=failure" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          archive="$(jq -r '.archive' "$dir/manifest.json")"
+          signature="$(jq -r '.signature' "$dir/manifest.json")"
+          if cosign verify-blob --bundle "$dir/$signature" \
+              --certificate-identity-regexp 'https://github.com/elpalmeral-org/platform-harness/.github/workflows/release.yml@.*' \
+              --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+              "$dir/$archive"; then
+            echo "result=success" >> "$GITHUB_OUTPUT"
+          else
+            echo "result=failure" >> "$GITHUB_OUTPUT"
+          fi
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "24"
+      - name: OpenSpec válido
+        id: openspec
+        run: |
+          if npx --yes @fission-ai/openspec@1.15.0 validate --all --strict; then
+            echo "result=success" >> "$GITHUB_OUTPUT"
+          else
+            echo "result=failure" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Metadatos del PR
+        id: pr
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          jq -c '{author: .pull_request.user.login, title: .pull_request.title,
+                   labels: [.pull_request.labels[].name], body: (.pull_request.body // "")}' \
+            "$GITHUB_EVENT_PATH" > /tmp/pr_meta.json
+
+          gh pr diff "$PR_NUMBER" --name-only | jq -R -s -c 'split("\n") | map(select(length > 0))' \
+            > /tmp/changed_files.json
+
+          gh api "repos/${{ github.repository }}/contents/openspec/changes?ref=main" \
+              --jq '[.[] | select(.type == "dir" and .name != "archive") | .name]' \
+            > /tmp/openspec_changes_in_base.json 2>/dev/null \
+            || echo '[]' > /tmp/openspec_changes_in_base.json
+
+      - name: Entrada para pr_gates.rego
+        run: |
+          jq -n \
+            --slurpfile pr /tmp/pr_meta.json \
+            --slurpfile changed /tmp/changed_files.json \
+            --slurpfile base /tmp/openspec_changes_in_base.json \
+            --arg apm_audit "${{ steps.audit.outputs.result }}" \
+            --arg harness_integrity "${{ steps.integrity.outputs.result }}" \
+            --arg harness_signature "${{ steps.signature.outputs.result }}" \
+            --arg openspec "${{ steps.openspec.outputs.result }}" \
+            --arg version "${{ steps.signature.outputs.version }}" \
+            '{
+              checks: {"apm-audit": $apm_audit, "harness-integrity": $harness_integrity,
+                       "harness-signature": $harness_signature, openspec: $openspec},
+              harness: {version: $version},
+              pr: ($pr[0] + {changed_files: $changed[0], openspec_changes_in_base: $base[0]})
+            }' > input.json
+          cat input.json
+
+      - uses: open-policy-agent/setup-opa@34a30e8a924d1b03ce2cf7abe97250bbb1f332b5 # v2.2.0
+        with:
+          version: latest
+
+      - name: policy/opa/pr_gates.rego (de platform-harness, fijado en apm.lock.yaml)
+        run: |
+          opa eval -i input.json -d apm_modules/elpalmeral-org/platform-harness/policy/opa \
+            -f pretty 'data.meridian.pr_gates' | tee result.json
+          opa eval -i input.json -d apm_modules/elpalmeral-org/platform-harness/policy/opa \
+            --format raw 'data.meridian.pr_gates.allow' | grep -q true
+
+  harness-status-port:
+    name: estado del harness → Port
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: apm-cli 0.35.0 (pip, aislado con pipx)
+        run: pipx install apm-cli==0.35.0
+
+      - name: apm install --frozen (sin resolver nada nuevo)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: apm install --frozen
+
+      - name: apm audit --ci y árbol limpio tras la instalación (drift del harness)
+        id: audit
+        run: |
+          if [ -z "$(git status --porcelain --untracked-files=all)" ] && apm audit --ci; then
+            echo "result=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "result=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - uses: sigstore/cosign-installer@756fe2d284c7292c4e9b62c8a28f1e5629c59532 # v4.1.3
+
+      - name: Firma de la release fijada en apm.lock.yaml
+        id: signature
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version="$(yq -r '.dependencies[] | select(.name == "platform-harness") | .version' apm.lock.yaml)"
+          commit="$(yq -r '.dependencies[] | select(.name == "platform-harness") | .resolved_commit' apm.lock.yaml)"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          tag="harness-v$version"
+          dir="$(mktemp -d)"
+          if ! gh release download "$tag" --repo elpalmeral-org/platform-harness --dir "$dir"; then
+            echo "result=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          manifest_commit="$(jq -r '.commit' "$dir/manifest.json")"
+          if [ "$manifest_commit" != "$commit" ]; then
+            echo "result=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          archive="$(jq -r '.archive' "$dir/manifest.json")"
+          signature="$(jq -r '.signature' "$dir/manifest.json")"
+          if cosign verify-blob --bundle "$dir/$signature" \
+              --certificate-identity-regexp 'https://github.com/elpalmeral-org/platform-harness/.github/workflows/release.yml@.*' \
+              --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+              "$dir/$archive"; then
+            echo "result=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "result=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - uses: open-policy-agent/setup-opa@34a30e8a924d1b03ce2cf7abe97250bbb1f332b5 # v2.2.0
+        with:
+          version: latest
+
+      - name: Versión mínima (minimum_harness_version de pr_gates.rego)
+        id: min_version
+        run: |
+          minimum="$(opa eval -d apm_modules/elpalmeral-org/platform-harness/policy/opa \
+            --format raw 'data.meridian.pr_gates.minimum_harness_version')"
+          version="${{ steps.signature.outputs.version }}"
+          if [ "$(printf '%s\n%s\n' "$minimum" "$version" | sort -V | head -1)" = "$minimum" ]; then
+            echo "result=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "result=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Publicar en Port (harness_status)
+        id: entity
+        run: |
+          jq -nc --arg version "${{ steps.signature.outputs.version }}" \
+            --arg now "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+            --argjson audit_ok "${{ steps.audit.outputs.result }}" \
+            --argjson signature_ok "${{ steps.signature.outputs.result }}" \
+            --argjson min_version_ok "${{ steps.min_version.outputs.result }}" \
+            '{identifier: "invoices",
+              properties: {version: $version, checked_at: $now, audit_ok: $audit_ok,
+                            signature_ok: $signature_ok, min_version_ok: $min_version_ok},
+              relations: {service: "invoices"}}' > /tmp/entity.json
+          echo "json=$(cat /tmp/entity.json)" >> "$GITHUB_OUTPUT"
+
+      - uses: elpalmeral-org/platform-gitops/.github/actions/port-entity@534fb6e86846c5e9b13230090115906dfaf96a79 # main · F3.4a
+        with:
+          blueprint: harness_status
+          entities: ${{ steps.entity.outputs.json }}
+          client-id: ${{ secrets.PORT_CLIENT_ID }}
+          client-secret: ${{ secrets.PORT_CLIENT_SECRET }}
+          create-missing-related: "true"
