@@ -39,7 +39,7 @@
 
 - [x] 7.1 Actualizar `README.md` (tabla de API, variables `INVOICES_ORDERS_API_URL` y nombres de los secretos sin valores, leyenda de PoC) y verificar que los comandos documentados se ejecutan tal cual
 - [x] 7.2 Ejecutar la batería completa `uv run ruff format --check . && uv run ruff check . && uv run mypy && uv run pytest` con cobertura ≥ 90 % y `npx @fission-ai/openspec@1.15.0 validate --all --strict`
-- [ ] 7.3 Prueba de humo manual contra `meridian-orders` **dev** (conexión real): crear dos pedidos sintéticos (`*.example`), confirmar uno y confirmar y enviar el otro, ejecutar `issue-invoiceable`, comprobar la fecha y la base de operación de cada factura y abrir un documento; registrar en el PR solo ids y números de factura, sin datos del destinatario
+- [x] 7.3 Prueba de humo manual contra `meridian-orders` **dev** (conexión real): crear dos pedidos sintéticos (`*.example`), confirmar uno y confirmar y enviar el otro, ejecutar `issue-invoiceable`, comprobar la fecha y la base de operación de cada factura y abrir un documento; registrar en el PR solo ids y números de factura, sin datos del destinatario
 
 ## Workflow follow-up
 
