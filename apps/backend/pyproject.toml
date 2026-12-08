@@ -11,6 +11,8 @@ dependencies = [
   "alembic>=1.20,<1.21",
   "psycopg[binary]>=3.3,<3.4",
   "pydantic-settings>=2.16,<2.17",
+  # Cliente HTTP del adaptador de meridian-orders (poc-invoices, design D2).
+  "httpx>=0.28,<0.29",
   "prometheus-client>=0.26,<0.27",
   # F6.1 (ADR 0032): instrumentación manual, no "zero-code" — necesitamos un
   # server_request_hook para no mandar la query string (customer_email, dato C3) a las trazas.
@@ -23,7 +25,6 @@ dependencies = [
 dev = [
   "pytest>=9.1,<9.2",
   "pytest-cov>=7.1,<7.2",
-  "httpx>=0.28,<0.29",
   "ruff>=0.17,<0.18",
   "mypy>=2.4,<2.5",
 ]

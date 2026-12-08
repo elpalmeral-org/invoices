@@ -1,4 +1,4 @@
-"""Salud, métricas, información y configuración. Sin rutas de negocio: nace vacío a propósito."""
+"""Salud, métricas, información y configuración de plataforma."""
 
 from pathlib import Path
 
@@ -118,8 +118,7 @@ def test_normalize_cnpg_url() -> None:
 
 
 def test_migrations_upgrade_and_downgrade(tmp_path: Path) -> None:
-    """Sin migraciones todavía (nace vacío): upgrade/downgrade no deben fallar aunque no haya
-    nada que aplicar — la primera feature real añade la primera migración."""
+    """upgrade/downgrade de todas las migraciones (la primera es 0001_create_invoices)."""
     url = f"sqlite+pysqlite:///{tmp_path / 'm.db'}"
     cfg = Config(str(BACKEND / "alembic.ini"))
     cfg.set_main_option("sqlalchemy.url", url)
@@ -131,6 +130,6 @@ def test_migrations_upgrade_and_downgrade(tmp_path: Path) -> None:
         engine.dispose()
 
 
-def test_base_has_no_tables_yet() -> None:
-    """El esqueleto nace sin ninguna entidad de negocio; Base.metadata está vacío a propósito."""
-    assert Base.metadata.tables == {}
+def test_base_has_only_invoices_tables() -> None:
+    """poc-invoices añade las primeras tablas de negocio (design D5)."""
+    assert set(Base.metadata.tables) == {"invoices", "invoice_series"}
