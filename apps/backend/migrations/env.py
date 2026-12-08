@@ -11,7 +11,9 @@ from invoices.db import Base
 
 config = context.config
 if config.config_file_name is not None:
-    fileConfig(config.config_file_name)
+    # disable_existing_loggers=False: si no, cargar la configuración de Alembic dentro de un proceso
+    # que ya tiene loggers (p. ej. los tests) los silenciaría.
+    fileConfig(config.config_file_name, disable_existing_loggers=False)
 
 target_metadata = Base.metadata
 url = config.get_main_option("sqlalchemy.url") or normalize_database_url(

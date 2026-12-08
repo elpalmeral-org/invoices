@@ -8,9 +8,10 @@ from fastapi.responses import JSONResponse
 from prometheus_client import CONTENT_TYPE_LATEST, Counter, Histogram, generate_latest
 from sqlalchemy import text
 
-from invoices import __version__
+from invoices import __version__, api
 from invoices.config import get_settings
 from invoices.db import get_engine
+from invoices.domain import InvoicesError
 from invoices.otel import setup_otel
 
 REQUESTS = Counter("invoices_http_requests_total", "Peticiones HTTP", ["method", "route", "status"])
@@ -22,7 +23,8 @@ app = FastAPI(
     docs_url="/api/docs",
     openapi_url="/api/openapi.json",
 )
-# Sin rutas de negocio todavía: la primera feature real las añade (app.include_router(...)).
+app.include_router(api.router)
+app.add_exception_handler(InvoicesError, api.invoices_error_handler)
 setup_otel(app, get_engine())
 
 

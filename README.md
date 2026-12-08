@@ -26,9 +26,40 @@ flowchart LR
 
 | | |
 |---|---|
-| Spec vigente | `openspec/specs/` — vacío al nacer; la primera *feature* real crea la primera spec |
-| API | `GET /api/info` · docs en `/api/docs` — sin rutas de negocio todavía |
+| Spec vigente | `openspec/specs/` — la crea el archivo del cambio `poc-invoices` al fusionarse |
+| API | `GET /api/info` · `/api/invoices` (PoC de facturas, abajo) · docs en `/api/docs` |
 | Operación | `/healthz` · `/readyz` · `/metrics` (Prometheus) |
+
+## PoC de facturas (`poc-invoices`)
+
+> **Documento ficticio de PoC — sin validez fiscal.** Solo en dev y staging. El emisor y el NIF y
+> domicilio del destinatario son ficticios (prefijo `FICT-`); el resto sale de `meridian-orders`.
+
+Emite facturas completas (RD 1619/2012 art. 6) de los pedidos `confirmed` o `shipped` de
+`meridian-orders`, leídos de su API en el momento de emitir: el `total_amount` es la base
+imponible, IVA al 21 %, solo `EUR`, numeración `POC<año>-000001` correlativa y sin huecos, una
+factura por pedido e inmutable. Cambio OpenSpec: [`openspec/changes/poc-invoices/`](openspec/changes/poc-invoices/).
+
+| Método y ruta | Rol | Qué hace |
+|---|---|---|
+| `POST /api/invoices` `{"order_id": "<uuid>"}` | `issuer` | Emite la factura de un pedido (201; 404/409/422/502) |
+| `POST /api/invoices/issue-invoiceable` | `issuer` | Factura todos los pedidos facturables sin factura: `{issued, skipped}` |
+| `GET /api/invoices?limit=&offset=` | `reader` | Listado, de la más reciente a la más antigua, **sin datos del destinatario** |
+| `GET /api/invoices/{id}` | `reader` | Detalle completo, con `fictitious_fields` y la leyenda de PoC |
+| `GET /api/invoices/{id}/document` | `reader` | Documento HTML imprimible (`Cache-Control: no-store`) |
+
+Autorización: `Authorization: Bearer <token>`; `issuer` también puede leer. Sin tokens
+configurados, la API responde 401 a todo (falla cerrada).
+
+| Variable | Qué es | De dónde llega |
+|---|---|---|
+| `INVOICES_ORDERS_API_URL` | URL base de `meridian-orders` del entorno | ConfigMap (`platform-gitops`) |
+| `INVOICES_ORDERS_API_TOKEN` | Credencial de `meridian-orders` (opcional; hoy no la exige) | Secreto: 1Password → External Secrets |
+| `INVOICES_ISSUER_TOKEN` | Token del rol `issuer` | Secreto: 1Password → External Secrets |
+| `INVOICES_READER_TOKEN` | Token del rol `reader` | Secreto: 1Password → External Secrets |
+| `INVOICES_BATCH_MAX_ORDERS` | Tope de pedidos por lote (1000 por defecto) | ConfigMap |
+
+Los secretos nunca se escriben en el repo, ni en tests ni en esta documentación.
 
 ## Desarrollo local
 
@@ -39,6 +70,10 @@ Requisitos: [uv](https://docs.astral.sh/uv/) y Node ≥ 24.15.
 cd apps/backend
 uv sync
 export INVOICES_DATABASE_URL="sqlite+pysqlite:///./dev.db"
+export INVOICES_ORDERS_API_URL="http://localhost:8001"   # un meridian-orders local
+# Tokens de rol solo para tu sesión local, generados al vuelo (nunca en el repo):
+export INVOICES_ISSUER_TOKEN="$(python3 -c 'import secrets; print(secrets.token_urlsafe(32))')"
+export INVOICES_READER_TOKEN="$(python3 -c 'import secrets; print(secrets.token_urlsafe(32))')"
 uv run alembic upgrade head
 uv run uvicorn invoices.main:app --reload --port 8000
 
